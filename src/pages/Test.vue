@@ -9,7 +9,7 @@
     <!-- 左侧串口波形显示区域 -->
     <div class="waveform-section">
       <div class="control-panel">
-        <h2>肌肉信号测试</h2>
+        <h2>传感信号测试</h2>
         <div class="serial-controls">
           <select v-model="selectedPortPath" @change="handlePortChange">
             <option :value="null">选择串口</option>
@@ -27,6 +27,50 @@
             :class="isConnected ? 'connected' : 'disconnected'">
             {{ isConnected ? '断开连接' : '连接' }}
           </button>
+        </div>
+        <div class="recording-panel">
+          <div class="recording-summary">
+            <span class="recording-state" :class="{ active: isRecording }">
+              <i></i>
+              {{ isRecording ? '正在记录' : '尚未记录' }}
+            </span>
+            <strong>{{ recordedFrameCount }} 帧</strong>
+            <small>{{ formattedRecordingDuration }} · 15 通道原始 ADC</small>
+          </div>
+          <div class="recording-actions">
+            <button
+              type="button"
+              class="record-start"
+              :disabled="!isConnected || isRecording"
+              @click="startRecording"
+            >
+              开始记录
+            </button>
+            <button
+              type="button"
+              class="record-stop"
+              :disabled="!isRecording"
+              @click="stopRecording"
+            >
+              停止
+            </button>
+            <button
+              type="button"
+              :disabled="!recordedFrameCount || isRecording"
+              @click="clearRecording"
+            >
+              清空
+            </button>
+            <button
+              type="button"
+              class="record-export"
+              :disabled="!recordedFrameCount"
+              @click="exportRecordingCsv"
+            >
+              保存 CSV
+            </button>
+          </div>
+          <p v-if="recordingMessage">{{ recordingMessage }}</p>
         </div>
         <div class="channel-controls">
           <div class="channel-group">
@@ -55,8 +99,80 @@
       <div class="model-content">
         <h2>盆底肌肉模型</h2>
         <p class="model-description">这里将显示盆底肌肉的3D模型，通过串口连接后按压相应肌肉位置进行信号测试</p>
-        <!-- 添加模型容器 -->
-        <div ref="modelContainer" class="model-container"></div>
+        <div class="model-stage">
+          <div ref="modelContainer" class="model-container"></div>
+
+          <div
+            v-if="selectedModelInfo && annotationLayout"
+            class="model-annotation"
+            aria-live="polite"
+          >
+            <svg
+              class="annotation-connector"
+              :width="annotationLayout.width"
+              :height="annotationLayout.height"
+              :viewBox="`0 0 ${annotationLayout.width} ${annotationLayout.height}`"
+            >
+              <defs>
+                <marker
+                  id="test-pain-arrow"
+                  markerWidth="8"
+                  markerHeight="8"
+                  refX="7"
+                  refY="4"
+                  orient="auto"
+                >
+                  <path d="M0,0 L8,4 L0,8 Z" fill="#1687d9" />
+                </marker>
+              </defs>
+              <polyline
+                :points="annotationLayout.polyline"
+                fill="none"
+                stroke="#1687d9"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                marker-end="url(#test-pain-arrow)"
+              />
+            </svg>
+
+            <span
+              class="pain-anchor"
+              :style="{
+                left: `${annotationLayout.pointX}px`,
+                top: `${annotationLayout.pointY}px`
+              }"
+            >
+              <i></i>
+            </span>
+
+            <article
+              class="pain-annotation-card"
+              :style="{
+                left: `${annotationLayout.cardX}px`,
+                top: `${annotationLayout.cardY}px`,
+                width: `${annotationLayout.cardWidth}px`
+              }"
+            >
+              <header>
+                <span>{{ selectedModelInfo.kicker }}</span>
+                <b v-if="selectedModelInfo.code">
+                  {{ selectedModelInfo.code }}
+                </b>
+              </header>
+              <h3>{{ selectedModelInfo.title }}</h3>
+              <p>{{ selectedModelInfo.description }}</p>
+              <ul v-if="selectedModelInfo.functions?.length">
+                <li
+                  v-for="item in selectedModelInfo.functions"
+                  :key="item"
+                >
+                  {{ item }}
+                </li>
+              </ul>
+            </article>
+          </div>
+        </div>
         <div class="model-controls">
           <p>功能说明：</p>
           <ul>
@@ -90,6 +206,9 @@ export default {
       modelGroup: shallowRef(null),
       nodeList: [],
       selectedNode: null,
+      selectedModelInfo: null,
+      annotationLayout: null,
+      annotationFrame: null,
       initialY: 0,
       categories: {},
       animationFrameId: null,
@@ -106,6 +225,14 @@ export default {
       maxDataPoints: 100,
       receivedData: [], // 用于存储接收到的数据
       maxLogLines: 100, // 最多显示的日志行数
+      isRecording: false,
+      recordingFrames: [],
+      recordedFrameCount: 0,
+      recordingStartedAt: null,
+      recordingElapsedMs: 0,
+      recordingTimer: null,
+      recordingMessage: '',
+      maxRecordedFrames: 200000,
       channelColors: [
         '#0000ff', '#ff0000', '#009900', '#ff9900',  // 通道1-4
         '#cc00cc', '#00cccc', '#cc6600', '#0066cc',  // 通道5-8
@@ -147,13 +274,13 @@ export default {
           functions: ['支持盆底后部', '维持盆腔器官位置', '协助盆底功能']
         },
         'ischiococcygeus_R': {
-          title: '坐骨肌（右）',
-          description: '坐骨尾肌是一对小而扁平的肌肉，位于盆腔后外侧。',
+          title: '尾骨肌（右）',
+          description: '尾骨肌是一对小而扁平的肌肉，位于盆腔后外侧。',
           functions: ['稳定尾骨', '支持盆底后部', '协助盆底功能']
         },
         'ischiococcygeus_L': {
-          title: '坐骨肌（左）',
-          description: '坐骨尾肌是一对小而扁平的肌肉，位于盆腔后外侧。',
+          title: '尾骨肌（左）',
+          description: '尾骨肌是一对小而扁平的肌肉，位于盆腔后外侧。',
           functions: ['稳定尾骨', '支持盆底后部', '协助盆底功能']
         },
         'internus_R': {
@@ -209,14 +336,14 @@ export default {
           functions: ['支撑腹部器官', '提供肌肉附着点', '形成髋关节的一部分']
         },
         'Ischium_R': {
-          title: '坐骨（右）',
-          description: '坐骨位于骨盆下部后方，是人体承重时坐姿的主要支撑点。',
-          functions: ['支撑坐位时的体重', '提供肌肉附着点', '形成髋关节的一部分']
+          title: '坐骨棘（右）',
+          description: '坐骨棘是坐骨后缘的重要骨性标志，也是盆底肌群定位的重要参考。',
+          functions: ['定位盆底肌群', '提供韧带和肌肉附着', '辅助判断坐骨结构位置']
         },
         'Ischium_L': {
-          title: '坐骨（左）',
-          description: '坐骨位于骨盆下部后方，是人体承重时坐姿的主要支撑点。',
-          functions: ['支撑坐位时的体重', '提供肌肉附着点', '形成髋关节的一部分']
+          title: '坐骨棘（左）',
+          description: '坐骨棘是坐骨后缘的重要骨性标志，也是盆底肌群定位的重要参考。',
+          functions: ['定位盆底肌群', '提供韧带和肌肉附着', '辅助判断坐骨结构位置']
         },
         'Pubis_R': {
           title: '耻骨（右）',
@@ -239,20 +366,20 @@ export default {
       // 添加通道对应的肌肉名称映射
       channelMuscleMap: {
         0: ['piriformis_L'], //梨状肌
-        1: ['ischiococcygeus_L'], //坐骨尾骨肌
-        2: ['iliococcygeus_L'], //髂尾肌
+        1: ['ischiococcygeus_L'], //尾骨肌
+        2: ['Ischium_L'], //坐骨棘
         3: ['internus_L'], //闭孔内肌
-        4: ['puborectalis_L'], //耻骨直肠肌
-        5: ['pubococcygeus_L'], //耻骨尾骨肌
-        6: ['Ischium_L'], //坐骨棘
+        4: ['iliococcygeus_L'], //髂尾肌
+        5: ['puborectalis_L'], //耻骨直肠肌
+        6: ['pubococcygeus_L'], //耻骨尾骨肌
         7: ['Coccyx'], //尾骨
-        8: ['piriformis_R'], //梨状肌
-        9: ['ischiococcygeus_R'], //坐骨尾骨肌
+        8: ['pubococcygeus_R'], //耻骨尾骨肌
+        9: ['puborectalis_R'], //耻骨直肠肌
         10: ['iliococcygeus_R'], //髂尾肌
         11: ['internus_R'], //闭孔内肌
-        12: ['puborectalis_R'], //耻骨直肠肌
-        13: ['pubococcygeus_R'], //耻骨尾骨肌
-        14: ['Ischium_R'] //坐骨棘
+        12: ['Ischium_R'], //坐骨棘
+        13: ['ischiococcygeus_R'], //尾骨肌
+        14: ['piriformis_R'] //梨状肌
       },
       
       // 添加通道基线阈值
@@ -271,9 +398,6 @@ export default {
       
       // 初始化场景
       await this.initScene();
-      
-      // 初始化控制面板
-      this.initControlPanel();
       
       // 加载模型
       await this.loadModel();
@@ -298,6 +422,18 @@ export default {
     }
   },
   beforeUnmount() {
+    if (this.recordingTimer) {
+      clearInterval(this.recordingTimer);
+      this.recordingTimer = null;
+    }
+    if (this.annotationFrame) {
+      cancelAnimationFrame(this.annotationFrame);
+      this.annotationFrame = null;
+    }
+    this.controls?.removeEventListener(
+      'change',
+      this.scheduleAnnotationUpdate
+    );
     // 移除事件监听器
     window.removeEventListener('resize', this.onWindowResize);
     window.removeEventListener('click', this.onMouseClick);
@@ -327,13 +463,157 @@ export default {
       }
     }
 
-    // 清理控制面板
-    const controlPanel = document.querySelector('#model-info')?.parentNode;
-    if (controlPanel) {
-      document.body.removeChild(controlPanel);
+  },
+  computed: {
+    formattedRecordingDuration() {
+      const totalSeconds = Math.max(
+        0,
+        Math.floor(this.recordingElapsedMs / 1000)
+      );
+      const hours = Math.floor(totalSeconds / 3600);
+      const minutes = Math.floor((totalSeconds % 3600) / 60);
+      const seconds = totalSeconds % 60;
+      return [hours, minutes, seconds]
+        .map((value) => String(value).padStart(2, '0'))
+        .join(':');
     }
   },
   methods: {
+    updateRecordingElapsed() {
+      if (!this.recordingStartedAt) return
+      this.recordingElapsedMs = Math.max(
+        0,
+        Date.now() - this.recordingStartedAt
+      )
+    },
+
+    startRecording() {
+      if (!this.isConnected) {
+        this.recordingMessage = '请先连接传感器串口。'
+        return
+      }
+      if (this.recordingTimer) {
+        clearInterval(this.recordingTimer)
+      }
+      this.recordingFrames = []
+      this.recordedFrameCount = 0
+      this.recordingElapsedMs = 0
+      this.recordingStartedAt = Date.now()
+      this.isRecording = true
+      this.recordingMessage = '正在记录原始 15 通道 ADC 数据。'
+      this.recordingTimer = setInterval(
+        this.updateRecordingElapsed,
+        250
+      )
+    },
+
+    stopRecording() {
+      this.updateRecordingElapsed()
+      this.isRecording = false
+      if (this.recordingTimer) {
+        clearInterval(this.recordingTimer)
+        this.recordingTimer = null
+      }
+      if (this.recordedFrameCount) {
+        this.recordingMessage =
+          `记录已停止，共 ${this.recordedFrameCount} 帧。`
+      }
+    },
+
+    clearRecording() {
+      if (this.isRecording) return
+      this.recordingFrames = []
+      this.recordedFrameCount = 0
+      this.recordingStartedAt = null
+      this.recordingElapsedMs = 0
+      this.recordingMessage = '记录数据已清空。'
+    },
+
+    appendRecordingFrame(frame, message) {
+      if (!this.isRecording) return
+      if (this.recordingFrames.length >= this.maxRecordedFrames) {
+        this.stopRecording()
+        this.recordingMessage =
+          `已达到 ${this.maxRecordedFrames} 帧上限，记录自动停止。`
+        return
+      }
+
+      const rawValues = Array.isArray(frame.rawValues)
+        ? frame.rawValues
+        : frame.values
+      const timestampMs = Number.isFinite(Number(message.timestamp))
+        ? Number(message.timestamp)
+        : Date.now()
+      this.recordingFrames.push([
+        timestampMs,
+        Math.max(0, timestampMs - this.recordingStartedAt),
+        frame.rangeMask === null || frame.rangeMask === undefined
+          ? ''
+          : frame.rangeMask,
+        ...rawValues.slice(0, CHANNEL_COUNT)
+      ])
+      this.recordedFrameCount = this.recordingFrames.length
+      this.recordingElapsedMs = Math.max(
+        0,
+        timestampMs - this.recordingStartedAt
+      )
+    },
+
+    exportRecordingCsv() {
+      if (!this.recordingFrames.length) {
+        this.recordingMessage = '当前没有可保存的记录。'
+        return
+      }
+
+      const channelHeaders = Array.from(
+        { length: CHANNEL_COUNT },
+        (_, index) => `A${String(index + 1).padStart(2, '0')}_raw_adc`
+      )
+      const headers = [
+        'timestamp_iso',
+        'elapsed_ms',
+        'elapsed_seconds',
+        'range_mask',
+        ...channelHeaders
+      ]
+      const escapeCsv = (value) => {
+        const text = String(value ?? '')
+        return /[",\r\n]/.test(text)
+          ? `"${text.replaceAll('"', '""')}"`
+          : text
+      }
+      const rows = this.recordingFrames.map((frame) => {
+        const [timestampMs, elapsedMs, rangeMask, ...rawValues] = frame
+        return [
+          new Date(timestampMs).toISOString(),
+          Math.round(elapsedMs),
+          (elapsedMs / 1000).toFixed(3),
+          rangeMask,
+          ...rawValues
+        ]
+      })
+      const csv = `\uFEFF${[headers, ...rows]
+        .map((row) => row.map(escapeCsv).join(','))
+        .join('\r\n')}`
+      const blob = new Blob([csv], {
+        type: 'text/csv;charset=utf-8'
+      })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      const stamp = new Date()
+        .toISOString()
+        .replaceAll(':', '-')
+        .replace(/\.\d{3}Z$/, '')
+      link.href = url
+      link.download = `sensor-waveform-${stamp}.csv`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      this.recordingMessage =
+        `CSV 已保存，共 ${this.recordingFrames.length} 帧。`
+    },
+
     handlePortChange() {
         console.log('选择的串口:', this.selectedPortPath);
     },
@@ -423,6 +703,7 @@ export default {
                               console.warn('无效串口帧:', message.data);
                               break;
                             }
+                            this.appendRecordingFrame(frame, message);
                             const values = frame.values;
                             console.log('解析后的数值数组:', values);
                             
@@ -465,6 +746,7 @@ export default {
                             break;
                         case 'disconnect-success':
                             this.isConnected = false;
+                            this.stopRecording();
                             break;
                         case 'error':
                             console.error('串口错误:', message.error);
@@ -485,6 +767,7 @@ export default {
             this.ws.onclose = () => {
                 console.log('WebSocket 连接关闭');
                 this.isConnected = false;
+                this.stopRecording();
                 setTimeout(() => this.initWebSocket(), 3000);
             };
         } catch (error) {
@@ -661,6 +944,7 @@ export default {
         this.controls = new OrbitControls(this.camera, this.renderer.domElement);
         this.controls.enableDamping = true;
         this.controls.dampingFactor = 0.05;
+        this.controls.addEventListener('change', this.scheduleAnnotationUpdate);
         console.log('控制器创建成功');
 
         // 7. 添加平面
@@ -879,6 +1163,116 @@ export default {
       });
     },
 
+    channelForNode(nodeName) {
+      for (let index = 0; index < this.channelCount; index++) {
+        if (this.channelMuscleMap[index]?.includes(nodeName)) {
+          return index;
+        }
+      }
+      return -1;
+    },
+
+    isPointOnlyNode(nodeName) {
+      return nodeName === 'Ischium_L' || nodeName === 'Ischium_R';
+    },
+
+    showModelAnnotation(node) {
+      const info = this.medicalInfo[node?.name];
+      if (!info) {
+        this.selectedModelInfo = null;
+        this.annotationLayout = null;
+        return;
+      }
+      const channel = this.channelForNode(node.name);
+      this.selectedNode = node;
+      this.selectedModelInfo = {
+        kicker: '模型信息',
+        code:
+          channel >= 0
+            ? `A${String(channel + 1).padStart(2, '0')}`
+            : '',
+        title: info.title,
+        description: info.description,
+        functions: info.functions
+      };
+      this.scheduleAnnotationUpdate();
+    },
+
+    clearModelAnnotation() {
+      this.selectedModelInfo = null;
+      this.annotationLayout = null;
+      this.selectedNode = null;
+    },
+
+    scheduleAnnotationUpdate() {
+      if (!this.selectedNode) return;
+      if (this.annotationFrame) {
+        cancelAnimationFrame(this.annotationFrame);
+      }
+      this.annotationFrame = requestAnimationFrame(() => {
+        this.annotationFrame = null;
+        this.updateAnnotationLayout();
+      });
+    },
+
+    updateAnnotationLayout() {
+      const host = this.$refs.modelContainer;
+      if (!host || !this.camera || !this.selectedNode) {
+        this.annotationLayout = null;
+        return;
+      }
+
+      const bounds = new THREE.Box3().setFromObject(this.selectedNode);
+      if (bounds.isEmpty()) {
+        this.annotationLayout = null;
+        return;
+      }
+      const worldCenter = bounds.getCenter(new THREE.Vector3());
+      const projected = worldCenter.clone().project(this.camera);
+      if (
+        !Number.isFinite(projected.x) ||
+        !Number.isFinite(projected.y) ||
+        projected.z < -1 ||
+        projected.z > 1
+      ) {
+        this.annotationLayout = null;
+        return;
+      }
+
+      const width = host.clientWidth;
+      const height = host.clientHeight;
+      const pointX = (projected.x * 0.5 + 0.5) * width;
+      const pointY = (-projected.y * 0.5 + 0.5) * height;
+      const cardWidth = Math.min(300, Math.max(220, width * 0.36));
+      const cardHeight = 176;
+      const gap = 34;
+      const cardOnLeft = pointX >= width * 0.5;
+      const cardX = cardOnLeft
+        ? Math.max(12, pointX - cardWidth - gap * 2)
+        : Math.min(width - cardWidth - 12, pointX + gap * 2);
+      const cardY = Math.min(
+        Math.max(62, pointY - cardHeight * 0.55),
+        Math.max(62, height - cardHeight - 18)
+      );
+      const cardCenterY = cardY + cardHeight / 2;
+      const cardEdgeX = cardOnLeft ? cardX + cardWidth : cardX;
+
+      this.annotationLayout = {
+        width,
+        height,
+        pointX,
+        pointY,
+        cardX,
+        cardY,
+        cardWidth,
+        polyline: [
+          `${pointX},${pointY}`,
+          `${pointX},${cardCenterY}`,
+          `${cardEdgeX},${cardCenterY}`
+        ].join(' ')
+      };
+    },
+
     onNodeClick(node) {
       try {
         // 重置所有节点的材质颜色
@@ -889,28 +1283,11 @@ export default {
         });
 
         // 高亮选中的节点
-        if (node.material) {
-          node.material.color.setHex(0x33ee88);
+        if (node.material && !this.isPointOnlyNode(node.name)) {
+          node.material.color.setHex(0x1687d9);
         }
 
-        // 更新选中的节点
-        this.selectedNode = node;
-
-        // 更新信息面板
-        const info = this.medicalInfo[node.name];
-        if (info) {
-          const infoDiv = document.getElementById('model-info');
-          if (infoDiv) {
-            infoDiv.innerHTML = `
-              <h4 style="margin: 0 0 10px 0; color: #333;">${info.title}</h4>
-              <p style="margin: 0 0 10px 0; color: #666;">${info.description}</p>
-              <h5 style="margin: 10px 0 5px 0; color: #333;">主要功能：</h5>
-              <ul style="margin: 0; padding-left: 20px;">
-                ${info.functions.map(f => `<li style="color: #666;">${f}</li>`).join('')}
-              </ul>
-            `;
-          }
-        }
+        this.showModelAnnotation(node);
       } catch (error) {
         console.error('处理点击事件时出错:', error);
       }
@@ -959,6 +1336,7 @@ export default {
           chart.resize();
         }
       });
+      this.scheduleAnnotationUpdate();
     },
 
     clearData() {
@@ -1005,56 +1383,38 @@ export default {
       this.initWebSocket();
     },
 
-    // 添加高亮肌肉的方法
-    highlightMuscle(muscleNames, duration = 3000, color = 0x33ee88) {
+    highlightMuscle(muscleNames, duration = 3000, color = 0x1687d9) {
+      let annotationNode = null;
       muscleNames.forEach(muscleName => {
-        // 查找对应的节点
         const node = this.nodeList.find(n => n.name === muscleName);
         if (node && node.material) {
-          // 将十六进制颜色字符串转换为数值
-          const colorValue = parseInt(color.replace('#', ''), 16);
-          
-          // 设置高亮颜色
-          node.material.color.setHex(colorValue);
-          
-          // 清除之前的定时器（如果存在）
+          const colorValue =
+            typeof color === 'string'
+              ? parseInt(color.replace('#', ''), 16)
+              : color;
+          const pointOnly = this.isPointOnlyNode(muscleName);
+          if (!pointOnly) {
+            node.material.color.setHex(colorValue);
+          }
           if (this.highlightTimers[muscleName]) {
             clearTimeout(this.highlightTimers[muscleName]);
           }
-          
-          // 显示医学信息
-          const info = this.medicalInfo[muscleName];
-          if (info) {
-            const infoDiv = document.getElementById('model-info');
-            if (infoDiv) {
-              infoDiv.innerHTML = `
-                <h4 style="margin: 0 0 10px 0; color: #333;">${info.title}</h4>
-                <p style="margin: 0 0 10px 0; color: #666;">${info.description}</p>
-                <h5 style="margin: 10px 0 5px 0; color: #333;">主要功能：</h5>
-                <ul style="margin: 0; padding-left: 20px;">
-                  ${info.functions.map(f => `<li style="color: #666;">${f}</li>`).join('')}
-                </ul>
-              `;
-              
-              // 添加高亮动画效果
-              infoDiv.style.animation = 'none';
-              infoDiv.offsetHeight; // 触发重绘
-              infoDiv.style.animation = 'highlight-pulse 1s ease';
-            }
+          if (!annotationNode) {
+            annotationNode = node;
           }
-          
-          // 设置新的定时器来恢复颜色和清除信息
           this.highlightTimers[muscleName] = setTimeout(() => {
-            node.material.color.setHex(0xffffff);
-            
-            // 恢复默认信息显示
-            const infoDiv = document.getElementById('model-info');
-            if (infoDiv) {
-              infoDiv.innerHTML = '<p>请点击模型查看详细信息</p>';
+            if (!pointOnly) {
+              node.material.color.setHex(0xffffff);
+            }
+            if (this.selectedNode === node) {
+              this.clearModelAnnotation();
             }
           }, duration);
         }
       });
+      if (annotationNode) {
+        this.showModelAnnotation(annotationNode);
+      }
     },
   }
 }
@@ -1099,6 +1459,118 @@ export default {
   gap: 10px;
   margin-bottom: 20px;
 }
+
+.recording-panel {
+  display: grid;
+  gap: 8px;
+  width: min(760px, 100%);
+  margin-bottom: 16px;
+  padding: 10px 12px;
+  border: 1px solid #d8e4e9;
+  border-radius: 9px;
+  background: #f5f9fa;
+}
+
+.recording-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.recording-summary strong {
+  color: #244857;
+  font-size: 14px;
+}
+
+.recording-summary small {
+  color: #738995;
+  font-size: 10px;
+}
+
+.recording-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #6f8491;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.recording-state i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #9aabb4;
+}
+
+.recording-state.active {
+  color: #a83e47;
+}
+
+.recording-state.active i {
+  background: #e04855;
+  box-shadow: 0 0 0 4px rgba(224, 72, 85, 0.14);
+  animation: recording-pulse 1.2s ease-in-out infinite;
+}
+
+.recording-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.recording-actions button {
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid #d2dee4;
+  border-radius: 7px;
+  color: #41606f;
+  background: #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.recording-actions button.record-start {
+  color: #ffffff;
+  border-color: #238a74;
+  background: #2aa78c;
+}
+
+.recording-actions button.record-stop {
+  color: #ffffff;
+  border-color: #be4a54;
+  background: #d05862;
+}
+
+.recording-actions button.record-export {
+  color: #175e52;
+  border-color: #9ed8ca;
+  background: #eaf8f4;
+}
+
+.recording-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.recording-panel > p {
+  margin: 0;
+  color: #708692;
+  font-size: 10px;
+}
+
+@keyframes recording-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
 .serial-controls select {
   padding: 8px;
   border: 1px solid #ddd;
@@ -1235,20 +1707,125 @@ export default {
   flex-direction: column;
 }
 
-.model-container {
+.model-stage {
+  position: relative;
   flex: 1;
   width: 100%;
   min-height: 400px;
+  margin: 20px 0;
+}
+
+.model-container {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   background: #f8f9fa;
   border-radius: 8px;
-  margin: 20px 0;
-  position: relative;
   overflow: hidden;
 }
 
 .model-container canvas {
   width: 100% !important;
   height: 100% !important;
+}
+
+.model-annotation {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.annotation-connector {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.pain-anchor {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border: 2px solid rgba(255, 255, 255, 0.95);
+  border-radius: 50%;
+  background: rgba(22, 135, 217, 0.2);
+  box-shadow:
+    0 0 0 7px rgba(22, 135, 217, 0.18),
+    0 0 22px rgba(22, 135, 217, 0.85);
+  transform: translate(-50%, -50%);
+}
+
+.pain-anchor i {
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  background: #1687d9;
+}
+
+.pain-annotation-card {
+  position: absolute;
+  z-index: 2;
+  min-height: 176px;
+  padding: 13px 15px;
+  border: 1px solid rgba(123, 201, 255, 0.62);
+  border-radius: 12px;
+  color: #eff8ff;
+  background: rgba(12, 54, 88, 0.8);
+  box-shadow: 0 14px 34px rgba(6, 35, 58, 0.3);
+  backdrop-filter: blur(9px);
+}
+
+.pain-annotation-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pain-annotation-card header span {
+  color: #8ed7ff;
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+}
+
+.pain-annotation-card header b {
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: #dff5ff;
+  background: rgba(75, 170, 229, 0.3);
+  font-size: 10px;
+}
+
+.pain-annotation-card h3 {
+  margin: 6px 0 5px;
+  color: #ffffff;
+  font-size: 16px;
+}
+
+.pain-annotation-card p {
+  margin: 0;
+  color: #d1e9f7;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.pain-annotation-card ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pain-annotation-card li {
+  padding: 3px 7px;
+  border-radius: 999px;
+  color: #dff7ff;
+  background: rgba(69, 169, 230, 0.22);
+  font-size: 9px;
 }
 
 h2 {

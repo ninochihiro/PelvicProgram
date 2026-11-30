@@ -37,6 +37,7 @@ const meshMap = new Map()
 const originalColors = new Map()
 const originalEmissiveColors = new Map()
 const originalEmissiveIntensity = new Map()
+const pointOnlyNodes = new Set(['Ischium_L', 'Ischium_R'])
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value))
@@ -163,6 +164,7 @@ function highlightNodes(nodeNames, color = 0x1687d9) {
   for (const nodeName of nodeNames ?? []) {
     const mesh = meshMap.get(nodeName)
     if (!mesh) continue
+    if (pointOnlyNodes.has(nodeName)) continue
     mesh.material.color.copy(highlight)
     if (mesh.material.emissive) {
       mesh.material.emissive.copy(highlight)

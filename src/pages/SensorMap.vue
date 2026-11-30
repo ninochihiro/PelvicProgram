@@ -930,6 +930,26 @@ function stopThresholdLearning() {
   setCalibrationNotice('本次阈值学习已取消。', 'info')
 }
 
+function finishThresholdLearningEarly() {
+  if (!thresholdLearning.sequenceActive) return
+  clearInterval(thresholdLearningInterval)
+  thresholdLearning.running = false
+  thresholdLearning.sequenceActive = false
+  thresholdLearning.sessionActive = false
+  thresholdLearning.singleChannelMode = false
+  thresholdLearning.sessionBaselineReady = true
+  thresholdLearning.phase = 'complete'
+  thresholdLearning.phaseKind = 'idle'
+  thresholdLearning.phaseLabel = '已提前结束阈值标定'
+  thresholdLearning.remainingMs = 0
+  thresholdLearning.captureFrames = []
+  thresholdLearning.pressAverages = []
+  setCalibrationNotice(
+    `已提前结束标定，保留 ${learnedThresholdCount.value} / 15 个已保存通道。`,
+    'success'
+  )
+}
+
 function clearSelectedThreshold() {
   if (!canCalibrateThresholds.value) {
     setCalibrationNotice('只有管理员可以清除触诊阈值。', 'error')
@@ -2283,27 +2303,52 @@ onBeforeUnmount(() => {
                   <button
                     type="button"
                     class="button button-ghost danger"
-                    @click="stopThresholdLearning"
+                    @click="
+                      thresholdLearning.singleChannelMode
+                        ? stopThresholdLearning()
+                        : finishThresholdLearningEarly()
+                    "
                   >
-                    结束标定
+                    {{
+                      thresholdLearning.singleChannelMode
+                        ? '取消单通道校准'
+                        : '提前结束顺序标定'
+                    }}
                   </button>
                 </div>
               </div>
               <div v-else class="threshold-snapshot-actions">
                 <button
-                  v-if="thresholdLearning.phase === 'waiting-capture'"
+                  v-if="
+                    ['waiting-capture', 'capturing'].includes(
+                      thresholdLearning.phase
+                    )
+                  "
                   type="button"
                   class="button button-primary"
-                  :disabled="
-                    thresholdLearning.running || !serialDataFresh
+                  :disabled="!thresholdLearning.running && !serialDataFresh"
+                  @click="
+                    thresholdLearning.running
+                      ? finishSinglePressCapture()
+                      : startSinglePressCapture()
                   "
-                  @click="startSinglePressCapture"
                 >
                   {{
                     thresholdLearning.running
-                      ? '正在记录5秒...'
+                      ? '提前结束本次采集并计算阈值'
                       : `记录当前按压5秒 · ${selectedThresholdChannel.id}`
                   }}
+                </button>
+                <button
+                  v-if="
+                    thresholdLearning.sequenceActive &&
+                    !thresholdLearning.singleChannelMode
+                  "
+                  type="button"
+                  class="button button-ghost"
+                  @click="finishThresholdLearningEarly"
+                >
+                  提前结束顺序标定（保留已标定）
                 </button>
                 <button
                   type="button"
@@ -2311,7 +2356,11 @@ onBeforeUnmount(() => {
                   :disabled="thresholdLearning.running"
                   @click="stopThresholdLearning"
                 >
-                  取消顺序标定
+                  {{
+                    thresholdLearning.singleChannelMode
+                      ? '取消单通道校准'
+                      : '取消本次标定'
+                  }}
                 </button>
               </div>
 

@@ -12,6 +12,7 @@ import PelvicModel from '../components/PelvicModel.vue'
 import TextPrompt from '../components/TextPrompt.vue'
 import { createSerialSocket, listSerialPorts } from '../utils/serialSocket'
 import {
+  authState,
   getTouchThresholdConfig,
   saveTrainingResult
 } from '../utils/authClient'
@@ -113,6 +114,9 @@ const perChannelThresholdReady = computed(() =>
     (value) => Number.isFinite(value) && value > 0
   )
 )
+const canManageThresholds = computed(
+  () => authState.user?.role === 'admin'
+)
 const effectiveThresholds = computed(() =>
   thresholdMode.value === 'fixed'
     ? Array(15).fill(threshold.value)
@@ -181,6 +185,14 @@ async function loadPerChannelThresholds() {
 }
 
 function openThresholdCalibration() {
+  if (!canManageThresholds.value) {
+    announce(
+      '设备校准和分通道触觉标定仅对管理员开放，请联系管理员完成配置。',
+      'warning',
+      '需要管理员配置'
+    )
+    return
+  }
   router.push({
     path: '/sensor',
     query: { calibration: 'threshold' }
@@ -188,6 +200,14 @@ function openThresholdCalibration() {
 }
 
 async function selectThresholdMode(nextMode) {
+  if (!canManageThresholds.value) {
+    announce(
+      '普通用户不能修改设备阈值模式，请联系管理员调整。',
+      'warning',
+      '仅管理员可配置'
+    )
+    return
+  }
   thresholdMode.value = nextMode === 'calibrated' ? 'calibrated' : 'fixed'
   window.localStorage.setItem(
     THRESHOLD_MODE_STORAGE_KEY,
@@ -203,9 +223,21 @@ function ensureThresholdReady() {
   if (thresholdMode.value === 'fixed') return true
   if (perChannelThresholdReady.value) return true
   announce(
-    '当前使用校准阈值模式，请先前往传感工具完成 15 个通道的触觉标定。',
+    canManageThresholds.value
+      ? '当前使用校准阈值模式，请先前往设备校准完成 15 个通道的触觉标定。'
+      : '分通道阈值尚未由管理员完成配置，请联系管理员处理。',
     'warning',
-    '需要分通道标定'
+    canManageThresholds.value ? '需要分通道标定' : '需要管理员配置'
+  )
+  return false
+}
+
+function requireDeviceConnection() {
+  if (serialConnected.value) return true
+  announce(
+    '请先在上方设备设置中选择 COM 端口并连接设备串口，连接完成后再开始训练。',
+    'warning',
+    '设备未连接'
   )
   return false
 }
@@ -516,6 +548,7 @@ function scheduleLearningHighlightRelease(delay = LEARNING_HIGHLIGHT_HOLD_MS) {
 }
 
 function selectPoint(point, { fromPressure = false } = {}) {
+  if (!fromPressure && !requireDeviceConnection()) return
   clearLearningHighlightTimer()
   learningHighlightFromPressure = fromPressure
   selectedPoint.value = point
@@ -547,6 +580,7 @@ function updateLearningHighlightHold(values) {
 }
 
 function selectNoTouch(region) {
+  if (!requireDeviceConnection()) return
   selectedNoTouch.value = region
   modelRef.value?.resetHighlight()
   announce(
@@ -557,6 +591,7 @@ function selectNoTouch(region) {
 }
 
 function selectComprehensivePoint(point) {
+  if (!requireDeviceConnection()) return
   if (!comprehensiveSession.startedAt) {
     comprehensiveSession.startedAt = new Date().toISOString()
     resultSaveState.status = 'idle'
@@ -575,6 +610,7 @@ function selectComprehensivePoint(point) {
 }
 
 function selectComprehensiveNoTouch(region) {
+  if (!requireDeviceConnection()) return
   if (!comprehensiveSession.startedAt) {
     comprehensiveSession.startedAt = new Date().toISOString()
     resultSaveState.status = 'idle'
@@ -592,6 +628,7 @@ function selectComprehensiveNoTouch(region) {
 }
 
 function checkComprehensiveAnswer() {
+  if (!requireDeviceConnection()) return
   const target = comprehensiveTarget.value
   if (!target) {
     announce('请先选择一个练习目标。', 'warning')
@@ -725,7 +762,7 @@ function connectSocket() {
     } else if (message.type === 'disconnect-success') {
       serialConnected.value = false
       connectionMessage.value = '串口已断开'
-      resetCalibration()
+      handleDeviceDisconnected()
     } else if (message.type === 'error') {
       connectionMessage.value = message.error ?? '串口错误'
     }
@@ -738,7 +775,7 @@ function connectSocket() {
     socketConnected.value = false
     serialConnected.value = false
     connectionMessage.value = '串口服务连接关闭'
-    resetCalibration()
+    handleDeviceDisconnected(false)
     clearTimeout(reconnectTimer)
     reconnectTimer = window.setTimeout(connectSocket, 1500)
   }
@@ -764,6 +801,32 @@ function connectSerial() {
 
 function disconnectSerial() {
   send({ type: 'disconnect' })
+}
+
+function handleDeviceDisconnected(notify = true) {
+  const trainingWasActive =
+    practice.running ||
+    exam.running ||
+    Boolean(selectedPoint.value) ||
+    Boolean(comprehensiveTarget.value)
+  clearLearningHighlightTimer()
+  learningHighlightFromPressure = false
+  learningHighlightLastSignalAt = 0
+  selectedPoint.value = null
+  selectedNoTouch.value = null
+  comprehensiveTarget.value = null
+  comprehensiveAnswer.value = ''
+  practice.running = false
+  exam.running = false
+  modelRef.value?.resetHighlight()
+  resetCalibration()
+  if (notify && trainingWasActive) {
+    announce(
+      '设备串口已断开，训练已停止。请重新连接设备后再开始。',
+      'warning',
+      '设备连接中断'
+    )
+  }
 }
 
 function resetCalibration() {
@@ -908,6 +971,7 @@ function triggerPoint(point, value) {
 }
 
 function startPractice() {
+  if (!requireDeviceConnection()) return
   if (!ensureThresholdReady()) return
   if (!calibrated.value) {
     announce(
@@ -1027,6 +1091,7 @@ function handlePracticePressure(point) {
 }
 
 function confirmPracticeNoTouch() {
+  if (!requireDeviceConnection()) return
   const target = practiceTarget.value
   if (!target || target.kind !== 'noTouch' || practice.locked) return
 
@@ -1076,6 +1141,7 @@ function resetComprehensive() {
 }
 
 function startExam() {
+  if (!requireDeviceConnection()) return
   if (!ensureThresholdReady()) return
   if (!calibrated.value) {
     announce(
@@ -1109,6 +1175,7 @@ function startExam() {
 }
 
 function checkWrittenAnswer() {
+  if (!requireDeviceConnection()) return
   if (!examTarget.value) return
   exam.writtenCorrect =
     examTarget.value.kind === 'noTouch'
@@ -1177,6 +1244,7 @@ function handleExamPressure(point) {
 }
 
 function submitNoTouchExam() {
+  if (!requireDeviceConnection()) return
   const target = examTarget.value
   if (!target || target.kind !== 'noTouch' || exam.locked) return
 
@@ -1453,7 +1521,12 @@ onBeforeUnmount(() => {
             <i :class="{ online: activeChannels.length > 0 }"></i>
           </div>
 
-          <div class="threshold-mode-selector" role="group" aria-label="阈值模式">
+          <div
+            v-if="canManageThresholds"
+            class="threshold-mode-selector"
+            role="group"
+            aria-label="阈值模式"
+          >
             <button
               type="button"
               :class="{ active: thresholdMode === 'fixed' }"
@@ -1468,6 +1541,16 @@ onBeforeUnmount(() => {
             >
               校准阈值
             </button>
+          </div>
+          <div v-else class="threshold-mode-readonly">
+            当前配置：
+            <strong>
+              {{
+                thresholdMode === 'fixed'
+                  ? '固定阈值'
+                  : '管理员校准阈值'
+              }}
+            </strong>
           </div>
 
           <template v-if="thresholdMode === 'fixed'">
@@ -1499,10 +1582,11 @@ onBeforeUnmount(() => {
                 {{ thresholdConfigError }}
               </small>
               <small v-else>
-                每个通道使用传感工具中保存的独立阈值。
+                每个通道使用设备校准中保存的独立阈值。
               </small>
             </div>
             <button
+              v-if="canManageThresholds"
               type="button"
               class="secondary-button"
               @click="openThresholdCalibration"
@@ -1573,6 +1657,14 @@ onBeforeUnmount(() => {
       </section>
 
       <aside class="content-panel">
+        <div v-if="!serialConnected" class="training-device-gate">
+          <strong>请先连接设备串口</strong>
+          <p>
+            在上方“串口连接”区域选择 COM 端口并点击“连接串口”。
+            设备在线后才能选择痛点、查看提示并开始训练。
+          </p>
+        </div>
+
         <template v-if="mode === 'learning'">
           <div class="panel-heading">
             <div>
@@ -1587,6 +1679,7 @@ onBeforeUnmount(() => {
               v-for="point in painPoints"
               :key="point.id"
               :class="{ active: selectedPoint?.id === point.id }"
+              :disabled="!serialConnected"
               @click="selectPoint(point)"
             >
               <span>{{ point.code }}</span>
@@ -1599,6 +1692,7 @@ onBeforeUnmount(() => {
               v-for="region in noTouchRegions"
               :key="region.id"
               :class="{ active: selectedNoTouch?.id === region.id }"
+              :disabled="!serialConnected"
               @click="selectNoTouch(region)"
             >
               <strong>{{ region.title }}</strong>
@@ -1646,7 +1740,11 @@ onBeforeUnmount(() => {
                 <small>设备状态</small>
               </div>
             </div>
-            <button class="primary-button wide" @click="startPractice">
+            <button
+              class="primary-button wide"
+              :disabled="!serialConnected"
+              @click="startPractice"
+            >
               开始准确性练习
             </button>
           </article>
@@ -1669,6 +1767,7 @@ onBeforeUnmount(() => {
               <button
                 v-if="practiceTarget?.kind === 'noTouch'"
                 class="secondary-button wide"
+                :disabled="!serialConnected"
                 @click="confirmPracticeNoTouch"
               >
                 已阅读勿触说明并完成定位
@@ -1704,6 +1803,7 @@ onBeforeUnmount(() => {
               v-for="point in painPoints"
               :key="point.id"
               :class="{ done: foundPainChannels.includes(point.channel) }"
+              :disabled="!serialConnected"
               @click="selectComprehensivePoint(point)"
             >
               <span>{{ point.code }}</span>
@@ -1715,6 +1815,7 @@ onBeforeUnmount(() => {
               :key="region.id"
               class="no-touch-item"
               :class="{ done: foundNoTouchIds.includes(region.id) }"
+              :disabled="!serialConnected"
               @click="selectComprehensiveNoTouch(region)"
             >
               <span>勿触</span>
@@ -1735,7 +1836,11 @@ onBeforeUnmount(() => {
                 @keyup.enter="checkComprehensiveAnswer"
               />
             </label>
-            <button class="primary-button wide" @click="checkComprehensiveAnswer">
+            <button
+              class="primary-button wide"
+              :disabled="!serialConnected"
+              @click="checkComprehensiveAnswer"
+            >
               确认名称
             </button>
           </article>
@@ -1778,7 +1883,11 @@ onBeforeUnmount(() => {
                 <small>满分</small>
               </div>
             </div>
-            <button class="primary-button wide" @click="startExam">
+            <button
+              class="primary-button wide"
+              :disabled="!serialConnected"
+              @click="startExam"
+            >
               开始模拟考核
             </button>
           </article>
@@ -2197,6 +2306,20 @@ onBeforeUnmount(() => {
   color: #0e5548;
   background: #ffffff;
   box-shadow: 0 2px 7px rgba(28, 68, 60, 0.1);
+}
+
+.threshold-mode-readonly {
+  margin-top: 8px;
+  padding: 9px 11px;
+  border: 1px solid #dbe5e9;
+  border-radius: 9px;
+  color: #6d8290;
+  background: #f5f8fa;
+  font-size: 10px;
+}
+
+.threshold-mode-readonly strong {
+  color: #2a5e68;
 }
 
 .calibrated-threshold-panel {
@@ -2630,6 +2753,26 @@ onBeforeUnmount(() => {
   padding: 20px;
 }
 
+.training-device-gate {
+  padding: 13px 15px;
+  border: 1px solid #e7c98e;
+  border-radius: 12px;
+  color: #704f1d;
+  background: #fff8e9;
+}
+
+.training-device-gate strong {
+  display: block;
+  font-size: 14px;
+}
+
+.training-device-gate p {
+  margin: 5px 0 0;
+  color: #856b42;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
 .panel-heading {
   display: flex;
   align-items: flex-start;
@@ -2667,6 +2810,19 @@ onBeforeUnmount(() => {
   font-size: 12px;
   text-align: left;
   cursor: pointer;
+}
+
+.point-grid button:disabled,
+.checklist button:disabled,
+.no-touch-row button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.primary-button:disabled,
+.secondary-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
 }
 
 .point-grid button span,

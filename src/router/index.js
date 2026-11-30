@@ -43,7 +43,8 @@ const routes = [
   },
   {
     path: '/sensor',
-    component: () => import('../pages/SensorMap.vue')
+    component: () => import('../pages/SensorMap.vue'),
+    meta: { adminOnly: true }
   },
   {
     path: '/training',
@@ -83,6 +84,10 @@ router.beforeEach(async (to) => {
   }
 
   if (to.meta.adminOnly && authState.user.role !== 'admin') {
+    return '/'
+  }
+
+  if (to.path === '/training' && authState.user.role === 'admin') {
     return '/'
   }
 

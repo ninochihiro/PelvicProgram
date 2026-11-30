@@ -134,6 +134,23 @@ for (const point of painPoints) {
   assert.equal(sameAnswer(point.title, point), true)
   assert.equal(sameAnswer(`${point.region}${point.muscle}`, point), true)
 }
+assert.deepEqual(
+  painPoints.map((point) => point.code),
+  Array.from(
+    { length: 15 },
+    (_, index) => `A${String(index + 1).padStart(2, '0')}`
+  )
+)
+assert.equal(painPoints[0].id, 'left-piriformis')
+assert.equal(painPoints[1].id, 'left-coccygeus')
+assert.equal(painPoints[2].id, 'left-ischial-spine')
+assert.equal(painPoints[4].id, 'left-iliococcygeus')
+assert.equal(painPoints[6].id, 'left-pubococcygeus')
+assert.equal(painPoints[7].id, 'coccyx')
+assert.equal(painPoints[8].id, 'right-pubococcygeus')
+assert.equal(painPoints[9].id, 'right-puborectalis')
+assert.equal(painPoints[13].id, 'right-coccygeus')
+assert.equal(painPoints[14].id, 'right-piriformis')
 
 const leftPiriformis = painPoints.find((point) => point.id === 'left-piriformis')
 const rightPiriformis = painPoints.find((point) => point.id === 'right-piriformis')

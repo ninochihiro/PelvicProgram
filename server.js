@@ -583,10 +583,12 @@ async function handleHttpRequest(request, response) {
         request.url,
         `http://${request.headers.host ?? 'localhost'}`
       )
+      const limit = url.searchParams.get('limit')
       sendJson(response, 200, {
         results: database.listTrainingResults({
           userId: auth.user.id,
-          limit: url.searchParams.get('limit')
+          limit: limit ?? undefined,
+          unlimited: !limit
         })
       })
       return

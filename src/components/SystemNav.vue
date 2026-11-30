@@ -16,6 +16,7 @@ const trainingLinks = [
 const currentTrainingMode = computed(() =>
   route.path === '/training' ? String(route.query.mode ?? 'learning') : ''
 )
+const isAdmin = computed(() => authState.user?.role === 'admin')
 
 const userInitial = computed(
   () =>
@@ -56,22 +57,33 @@ async function handleLogout() {
       >
         理论模型
       </RouterLink>
-      <RouterLink
-        v-for="item in trainingLinks"
-        :key="item.mode"
-        :to="{ path: '/training', query: { mode: item.mode } }"
-        class="nav-link"
-        :class="{ active: currentTrainingMode === item.mode }"
-      >
-        {{ item.label }}
-      </RouterLink>
-      <RouterLink
-        to="/sensor"
-        class="nav-link"
-        :class="{ active: route.path === '/sensor' || route.path === '/test' }"
-      >
-        传感工具
-      </RouterLink>
+      <template v-if="isAdmin">
+        <RouterLink
+          to="/sensor"
+          class="nav-link"
+          :class="{ active: route.path === '/sensor' }"
+        >
+          设备校准
+        </RouterLink>
+        <RouterLink
+          to="/test"
+          class="nav-link"
+          :class="{ active: route.path === '/test' }"
+        >
+          波形诊断与记录
+        </RouterLink>
+      </template>
+      <template v-else>
+        <RouterLink
+          v-for="item in trainingLinks"
+          :key="item.mode"
+          :to="{ path: '/training', query: { mode: item.mode } }"
+          class="nav-link"
+          :class="{ active: currentTrainingMode === item.mode }"
+        >
+          {{ item.label }}
+        </RouterLink>
+      </template>
       <RouterLink
         to="/begin"
         class="nav-link"
@@ -80,7 +92,7 @@ async function handleLogout() {
         使用说明
       </RouterLink>
       <RouterLink
-        v-if="authState.user?.role === 'admin'"
+        v-if="isAdmin"
         to="/admin"
         class="nav-link"
         :class="{ active: route.path === '/admin' }"

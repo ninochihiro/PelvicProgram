@@ -163,10 +163,11 @@ export async function saveTrainingResult(result) {
   return payload.result
 }
 
-export async function getMyTrainingResults(limit = 100) {
-  const payload = await requestJson(
-    `/api/training/results/mine?limit=${encodeURIComponent(limit)}`
-  )
+export async function getMyTrainingResults(limit = null) {
+  const query = limit
+    ? `?limit=${encodeURIComponent(limit)}`
+    : ''
+  const payload = await requestJson(`/api/training/results/mine${query}`)
   return payload.results
 }
 

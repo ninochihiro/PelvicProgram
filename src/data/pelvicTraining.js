@@ -1,4 +1,5 @@
-export const painPoints = [
+// Anatomical definitions only. A01-A15 are assigned centrally below.
+const painPointDefinitions = [
   {
     id: 'left-piriformis',
     channel: 0,
@@ -182,6 +183,38 @@ export const painPoints = [
     prompt: '请按压右侧坐骨棘痛点'
   }
 ]
+
+const painPointChannelOrder = [
+  'left-piriformis',
+  'left-coccygeus',
+  'left-ischial-spine',
+  'left-obturator-internus',
+  'left-iliococcygeus',
+  'left-puborectalis',
+  'left-pubococcygeus',
+  'coccyx',
+  'right-pubococcygeus',
+  'right-puborectalis',
+  'right-iliococcygeus',
+  'right-obturator-internus',
+  'right-ischial-spine',
+  'right-coccygeus',
+  'right-piriformis'
+]
+
+const painPointDefinitionMap = new Map(
+  painPointDefinitions.map((point) => [point.id, point])
+)
+
+export const painPoints = painPointChannelOrder.map((id, channel) => {
+  const point = painPointDefinitionMap.get(id)
+  if (!point) throw new Error(`Unknown pain point: ${id}`)
+  return {
+    ...point,
+    channel,
+    code: `A${String(channel + 1).padStart(2, '0')}`
+  }
+})
 
 export const noTouchRegions = [
   {

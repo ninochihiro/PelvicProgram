@@ -194,7 +194,11 @@ export class PelvicDatabase {
     )
   }
 
-  listTrainingResults({ userId = null, limit = 200 } = {}) {
+  listTrainingResults({
+    userId = null,
+    limit = 200,
+    unlimited = false
+  } = {}) {
     const safeLimit = Math.min(500, Math.max(1, Number(limit) || 200))
     const rows = userId
       ? this.db
@@ -204,18 +208,18 @@ export class PelvicDatabase {
              JOIN users user ON user.id = result.user_id
              WHERE result.user_id = ?
              ORDER BY result.completed_at DESC
-             LIMIT ?`
+             ${unlimited ? '' : 'LIMIT ?'}`
           )
-          .all(userId, safeLimit)
+          .all(...(unlimited ? [userId] : [userId, safeLimit]))
       : this.db
           .prepare(
             `SELECT result.*, user.username, user.display_name
              FROM training_results result
              JOIN users user ON user.id = result.user_id
              ORDER BY result.completed_at DESC
-             LIMIT ?`
+             ${unlimited ? '' : 'LIMIT ?'}`
           )
-          .all(safeLimit)
+          .all(...(unlimited ? [] : [safeLimit]))
     return rows.map(mapTrainingResult)
   }
 

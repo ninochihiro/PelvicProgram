@@ -100,6 +100,11 @@ export default {
           description: '骶骨是脊柱的一部分，由5块骶椎融合而成的三角形骨骼。',
           functions: ['传递上身重量至骨盆', '保护骶神经', '与髂骨形成骶髂关节']
         },
+        'Coccyx': {
+          title: '尾骨',
+          description: '尾骨位于骶骨下方，由退化的尾椎融合形成，是盆底韧带和肌肉的重要附着结构。',
+          functions: ['提供盆底韧带附着', '参与盆底后部稳定', '保护部分骶尾神经']
+        },
         'Femur_R': {
           title: '股骨（右）',
           description: '股骨是人体最长、最大的长骨，位于大腿部位。',
@@ -327,6 +332,7 @@ export default {
         'Pubis_R': '耻骨_右',
         'Pubis_L': '耻骨_左',
         'Vertebra': '椎骨',
+        'Coccyx': '尾骨',
         // 添加更多映射...
       };
       return nameMap[nodeName] || nodeName;
